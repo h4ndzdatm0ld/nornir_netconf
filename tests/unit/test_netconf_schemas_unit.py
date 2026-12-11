@@ -156,18 +156,22 @@ def test_netconf_get_schema_schema_path(ssh, nornir, tmp_path):
     assert result[DEVICE_NAME].result.files[0] == f"{tmp_path}/nokia-conf-aaa.yang"
 
 
+@pytest.mark.parametrize(
+    "source",
+    [YANG_SCHEMA, YANG_SCHEMA.replace("}", '  description "The <rpc-reply> element contains the result.";\n}')],
+    ids=["simple", "rpc-reply-in-description"],
+)
 @patch("ncclient.manager.connect_ssh")
-def test_netconf_get_schema_writes_raw_yang(ssh, nornir, tmp_path):
-    """Write schema data without the NETCONF RPC wrapper."""
-    ssh.return_value.get_schema.return_value = GetSchemaReply(WRAPPED_SCHEMA)
+def test_netconf_get_schema_writes_raw_yang(ssh, source, nornir, tmp_path):
+    """Remove the NETCONF wrapper while preserving the entire YANG source."""
+    ssh.return_value.get_schema.return_value = GetSchemaReply(WRAPPED_SCHEMA.replace(YANG_SCHEMA, source))
     nr = nornir.filter(name=DEVICE_NAME)
     result = nr.run(netconf_get_schemas, schemas=["example"], schema_path=str(tmp_path))
 
     schema_file = Path(result[DEVICE_NAME].result.files[0])
     content = schema_file.read_text(encoding="utf-8")
     assert result[DEVICE_NAME].result.directory == str(tmp_path)
-    assert content == YANG_SCHEMA
-    assert "<rpc-reply" not in content
+    assert content == source
 
 
 @patch("ncclient.manager.connect_ssh")

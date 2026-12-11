@@ -122,6 +122,8 @@ docs/public/*
 # containerlab
 .clab-topo-netconf.yml.bak
 clab-clab-topo-netconf.yml/
+clab-netconf-testing/
+clab-arista-testing/
 .clab-arista.yml.bak
 clab-arista-testing.yml
 test/test_data/schemas
