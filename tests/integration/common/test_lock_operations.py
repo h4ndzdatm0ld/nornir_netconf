@@ -67,4 +67,6 @@ def test_netconf_lock_lock_failed(datastore, expected_hosts, nornir):
     for host in expected_hosts:
         for task in range(len(result[host])):
             assert result[host][task].failed
-    result = nr.run(global_lock, datastore=datastore, operation="unlock")
+    # The intentional second lock failure excludes these hosts from normal runs.
+    result = nr.run(global_lock, datastore=datastore, operation="unlock", on_failed=True)
+    eval_multi_task_result(expected_hosts, result)

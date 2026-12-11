@@ -53,7 +53,7 @@ def nornir():
     )
     nornir.data = global_data
     yield nornir
-    nornir.close_connections()
+    nornir.close_connections(on_failed=True)
 
 
 @pytest.fixture(scope="session", autouse=True)

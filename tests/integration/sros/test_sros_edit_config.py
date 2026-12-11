@@ -1,6 +1,6 @@
 """Integration Testing Deploying L3VPN via Netconf to candidate datastore and committing."""
 
-from nornir_utils.plugins.functions import print_result
+import os
 
 from nornir_netconf.plugins.tasks import (
     netconf_commit,
@@ -11,6 +11,20 @@ from nornir_netconf.plugins.tasks import (
 from tests.conftest import CONFIGS_DIR, skip_integration_tests, xml_dict
 
 DEVICE_NAME = "nokia_rtr"
+
+RUNNING_ONLY = """
+<config>
+  <configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf">
+    <system>
+      <management-interface>
+        <netconf>
+          <auto-config-save>false</auto-config-save>
+        </netconf>
+      </management-interface>
+    </system>
+  </configure>
+</config>
+"""
 
 DEPLOY_SERVICE = """
 <config>
@@ -60,20 +74,29 @@ DEPLOY_SERVICE = """
 def test_sros_netconf_edit_config_service(nornir):
     """Test NETCONF edit-config."""
     nr = nornir.filter(name=DEVICE_NAME)
+    if os.environ.get("SROS_EPHEMERAL_LAB") == "1":
+        # The disposable vr-sros guest has no reliable TFTP startup store.
+        # Stage this with the service so commit still has to update running.
+        result = nr.run(netconf_edit_config, target="candidate", config=RUNNING_ONLY)
+        assert not result[DEVICE_NAME].failed, result[DEVICE_NAME].exception
     # Edit Candidate Config
     result = nr.run(task=netconf_edit_config, target="candidate", config=DEPLOY_SERVICE)
-    assert not result[DEVICE_NAME].failed
+    assert not result[DEVICE_NAME].failed, result[DEVICE_NAME].exception
     validate = nr.run(task=netconf_validate)
-    print_result(validate)
+    assert not validate[DEVICE_NAME].failed, validate[DEVICE_NAME].exception
     # Commit Config into `Running` datastore
     result = nr.run(netconf_commit)
-    assert not result[DEVICE_NAME].failed
+    assert not result[DEVICE_NAME].failed, result[DEVICE_NAME].exception
     # Grab Full Config from datastore
     result = nr.run(
         netconf_get_config,
         source="running",
     )
+    assert not result[DEVICE_NAME].failed, result[DEVICE_NAME].exception
     with open(f"{CONFIGS_DIR}/{DEVICE_NAME}-full-config-post.xml", "w+") as file:
         file.write(result[DEVICE_NAME].result.rpc.data_xml)
     parsed = xml_dict(result[DEVICE_NAME].result.rpc.data_xml)
-    assert "AVIFI-CO" == parsed["rpc-reply"]["data"]["configure"]["service"]["customer"]["customer-name"]
+    service = parsed["rpc-reply"]["data"]["configure"]["service"]
+    assert service["customer"]["customer-name"] == "AVIFI-CO"
+    assert service["vprn"]["service-name"] == "AVIFI"
+    assert service["vprn"]["interface"]["ipv4"]["primary"]["address"] == "3.3.3.3"

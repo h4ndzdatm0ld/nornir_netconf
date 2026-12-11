@@ -35,9 +35,9 @@ def test_netconf_get_schema_writes_raw_yang(nornir, tmp_path):
     assert not download.errors
     assert download.files == [str(tmp_path / f"{identifier}.yang")]
     content = Path(download.files[0]).read_text(encoding="utf-8")
+    # A YANG description can mention <rpc-reply>. Check the file boundaries for a wrapper.
     # cEOS can quote the module name even when the advertised identifier is unquoted.
     declaration = re.match(r"""\s*(?:sub)?module\s+(["']?)([\w.-]+)\1\s*\{""", content)
     assert declaration
     assert declaration.group(2) == identifier
     assert content.rstrip().endswith("}")
-    assert "<rpc-reply" not in content

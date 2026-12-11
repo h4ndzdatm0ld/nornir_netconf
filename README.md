@@ -364,7 +364,7 @@ This returns the following
 
 ## Contributions
 
-> Github actions spins up a Containerlab instance to do full integration tests once linting has been satisfied.
+After linting, GitHub Actions runs the unit tests and deploys Containerlab for live NETCONF tests.
 
 ---
 
@@ -391,27 +391,40 @@ git clone https://github.com/h4ndzdatm0ld/nornir_netconf
 docker-compose build && docker-compose run test
 ```
 
-To test locally with pytest
-
-If you'd like to run integration tests with ContainerLab
-
-```bash
-export SKIP_INTEGRATION_TESTS=False
-```
-
-```bash
-docker-compose up -d
-```
-
-```bash
-poetry install && poetry shell
-```
-
-```bash
-pytest --cov=nornir_netconf --color=yes --disable-pytest-warnings -vvv
-```
+For a local check without routers, run `poetry install` and `poetry run pytest tests/unit`.
 
 ### Integration Tests
+
+The **CI** workflow runs on pushes, pull requests, and manual dispatches. The Python 3.11
+job boots all four platforms together so the shared capability, schema, and lock tests
+can exercise multiple devices. The Python 3.9, 3.10, and 3.12 jobs use cEOS only.
+Tag publishing waits for the whole matrix to pass.
+
+The Cisco and Nokia images run virtual machines inside containers. The Linux host
+needs working KVM, including nested virtualization when the host is a VM. The full
+job checks guest creation, deploys both topologies, verifies the inventory addresses
+against Docker, and waits for NETCONF capabilities before running pytest. If boot
+times out, CI rebuilds the VM lab once. A second timeout, a missing suite, or any
+skipped integration test fails the job. CI never retries failed tests.
+The disposable SR OS guest uses `SROS_EPHEMERAL_LAB=1` to disable automatic saves
+to its TFTP startup file. The test still validates and commits the candidate, then
+reads the service and loopback back from the running datastore.
+
+For a local full-lab run, use a dedicated Linux lab host with Docker, Containerlab,
+and access to the router images. The tests change device configuration. The default
+Compose service starts only cEOS. Deploy both topologies and apply the cEOS startup
+configuration as shown in [the workflow](.github/workflows/ci.yml). Run the following
+from the repository root once both labs are up.
+
+```bash
+docker network inspect nornir-netconf-testing nornir-netconf-testing-arista |
+  poetry run python -u -m tests.wait_for_netconf &&
+  SKIP_INTEGRATION_TESTS=False poetry run pytest -vv
+```
+
+Destroy both labs with
+`sudo containerlab destroy -t clab-files/clab-topo-netconf.yml --cleanup` and
+`sudo containerlab destroy -t clab-files/clab-arista.yml --cleanup`.
 
 Devices with full integration tests with ContainerLab
 
