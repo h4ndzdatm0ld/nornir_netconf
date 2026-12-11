@@ -120,22 +120,22 @@ jobs:
         run: poetry run python -m pip install "nornir==3.6.*"
 
       - name: Wait for all four NETCONF sessions
-        timeout-minutes: 18
+        timeout-minutes: 20
         shell: bash
         run: |
           wait_for_lab() {
             docker network inspect nornir-netconf-testing nornir-netconf-testing-arista |
-              timeout --kill-after=10s 8m poetry run python -u -m tests.wait_for_netconf
+              timeout --kill-after=10s 6m poetry run python -u -m tests.wait_for_netconf
           }
-          # A VM can hang during boot. Retry only that timeout, never a test failure.
-          wait_for_lab || {
-            status=$?
-            if [[ "$status" != 124 ]]; then exit "$status"; fi
-            echo "::warning::NETCONF startup timed out. Rebuilding the VM lab once."
+          # Retry boot timeouts only. Keep pytest outside the retry loop.
+          for attempt in 1 2 3; do
+            if wait_for_lab; then exit 0; else status=$?; fi
+            if [[ "$status" != 124 || "$attempt" == 3 ]]; then exit "$status"; fi
+            echo "::warning::NETCONF startup timed out on attempt $attempt. Rebuilding the VM lab."
             docker ps -a
+            docker stats --no-stream
             sudo containerlab redeploy --cleanup -t clab-files/clab-topo-netconf.yml
-            wait_for_lab
-          }
+          done
 
       - name: Pytest
         env:

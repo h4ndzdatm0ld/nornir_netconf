@@ -1,10 +1,9 @@
 """Download an advertised YANG schema from each router."""
 
-import re
 from pathlib import Path
 
 from nornir_netconf.plugins.tasks import netconf_get, netconf_get_schemas
-from tests.integration.replies import reply_data
+from tests.integration.replies import reply_data, yang_module_name
 
 SCHEMA_FILTER = '<netconf-state xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"><schemas/></netconf-state>'
 
@@ -24,9 +23,4 @@ def test_download_schema(nornir, device_name, tmp_path):
     assert download.directory == str(tmp_path)
     assert download.files == [str(tmp_path / f"{identifier}.yang")]
     content = Path(download.files[0]).read_text(encoding="utf-8")
-    # Modules may start with comments, quote the name, or mention <rpc-reply> inside a description.
-    declaration = re.match(
-        r"""(?:\s|//[^\n]*(?:\n|$)|/\*.*?\*/)*(?:sub)?module\s+(["']?)([\w.-]+)\1\s*\{""", content, re.S
-    )
-    assert declaration, f"Missing YANG declaration for {identifier}: {content[:160]!r}"
-    assert declaration.group(2) == identifier
+    assert yang_module_name(content) == identifier, f"Expected {identifier}: {content[:160]!r}"

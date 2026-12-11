@@ -2,6 +2,8 @@
 
 from typing import NamedTuple
 
+from ncclient.operations.rpc import RPCError
+
 from nornir_netconf.plugins.tasks import netconf_get, netconf_get_config
 from tests.integration.replies import reply_data
 
@@ -75,8 +77,21 @@ def assert_reply_leaf(result, device_name, leaf, expected):
 
 
 def test_get(nornir, device_name):
-    """An unfiltered get includes the router's configuration."""
-    result = nornir.filter(name=device_name).run(netconf_get)
+    """Check the running leaf or XRv's explicit rejection of an unfiltered get."""
+    nr = nornir.filter(name=device_name)
+    if device_name == "iosxe_rtr":
+        # The CSR times out enumerating all operational state. Bound the read to native configuration.
+        result = nr.run(
+            netconf_get, path='<native xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-native"/>', filter_type="subtree"
+        )
+    else:
+        result = nr.run(netconf_get)
+    if device_name == "iosxr_rtr":
+        response = result[device_name]
+        assert response.failed
+        assert isinstance(response.exception, RPCError), response.exception
+        assert "<get> operation without filter is not supported" in str(response.exception)
+        return
     assert_reply_leaf(result, device_name, *RUNNING_LEAVES[device_name])
 
 

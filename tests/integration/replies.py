@@ -1,5 +1,7 @@
 """Read the NETCONF data element from standard and device-transformed replies."""
 
+import re
+
 from ncclient.xml_ import BASE_NS_1_0, NCElement, to_ele
 
 
@@ -19,3 +21,25 @@ def assert_ok(reply):
         assert reply.xpath("/*[local-name()='rpc-reply']/*[local-name()='ok']"), reply.data_xml
     else:
         assert reply.ok, reply.xml
+
+
+def yang_module_name(content):
+    """Read a YANG declaration after any leading whitespace and comments."""
+    pos = 0
+    while pos < len(content):
+        if content[pos].isspace():
+            pos += 1
+        elif content.startswith("//", pos):
+            end = content.find("\n", pos + 2)
+            if end == -1:
+                return None
+            pos = end + 1
+        elif content.startswith("/*", pos):
+            end = content.find("*/", pos + 2)
+            if end == -1:
+                return None
+            pos = end + 2
+        else:
+            break
+    match = re.match(r"""(?:sub)?module\s+(["']?)([\w.-]+)\1\s*\{""", content[pos:])
+    return match.group(2) if match else None

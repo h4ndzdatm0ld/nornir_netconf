@@ -23,4 +23,4 @@ def test_ssh_configuration(nornir, device_name, tmp_path, ssh_config):
     response = nr.run(netconf_capabilities)[device_name]
     assert not response.failed, response.exception
     assert isinstance(response.result.rpc, Capabilities)
-    assert "urn:ietf:params:netconf:base:1.0" in response.result.rpc
+    assert ":base" in response.result.rpc

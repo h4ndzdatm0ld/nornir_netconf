@@ -404,6 +404,10 @@ Tag publishing waits for the whole matrix to pass.
 The suite covers SSH configuration, capabilities, filtered and unfiltered reads,
 schema downloads, lock/unlock and duplicate locks, plus edits through both the task
 and raw RPC interfaces. Read filters and edit payloads use each router's YANG models.
+All devices exercise unfiltered running configuration reads. For operational
+`get`, IOS XE uses the native subtree to avoid a timeout, and IOS XR must return
+its specific error for an unfiltered request. Both also verify a filtered response.
+
 Every edit changes a value and verifies it in the running configuration. Devices
 advertising validation receive a validate RPC. Candidate edits also require a commit.
 
@@ -411,7 +415,7 @@ The Cisco and Nokia images run virtual machines inside containers. The Linux hos
 needs working KVM, including nested virtualization when the host is a VM. Each
 job checks guest creation, deploys both topologies, verifies the inventory addresses
 against Docker, and waits for NETCONF capabilities before running pytest. If boot
-times out, CI rebuilds the VM lab once. A second timeout, a missing suite, or any
+times out, CI rebuilds the VM lab up to twice. A third timeout, a missing suite, or any
 skipped integration test fails the job. CI never retries failed tests.
 The disposable SR OS guest uses `SROS_EPHEMERAL_LAB=1` to disable automatic saves
 to its TFTP startup file. The test still validates and commits the candidate, then
