@@ -4,23 +4,29 @@ on: # yamllint disable-line rule:truthy rule:comments
   - "push"
   - "pull_request"
 
+env:
+  POETRY_VERSION: "1.8.5"
+  CONTAINERLAB_VERSION: "0.79.0"
+
 jobs:
   linters:
     name: "Code Quality - Linting"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v7
       - name: Setup Python
-        uses: actions/setup-python@v2
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
 
       - name: Install dependencies
         run: |
-          pip install poetry
-          poetry install
+          pip install "poetry==$POETRY_VERSION"
+          poetry install --no-interaction
 
       - name: Lint & Code Format
         run: |
-          echo 'Rnning Ruff' && \
+          echo 'Running Ruff' && \
           poetry run ruff check . && \
           echo 'Running Black' && \
           poetry run black --check --diff . && \
@@ -33,48 +39,75 @@ jobs:
 
   test:
     name: Testing on Python ${{ matrix.python-version }}
-    runs-on: ubuntu-latest
+    # Python 3.9 is unavailable on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     needs:
       - "linters"
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11"]
+        python-version: ["3.9", "3.10", "3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v7
       - name: Setup python
-        uses: actions/setup-python@v2
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           architecture: x64
 
       - name: "Install Containerlab"
         run: |
-          sudo bash -c "$(curl -sL https://get.containerlab.dev)"
-          
+          sudo bash -c "$(curl -sL https://get.containerlab.dev)" -- -v "$CONTAINERLAB_VERSION"
+
       - name: "Start Arista CEOS"
+        id: deploy
         run: "sudo containerlab deploy -t clab-files/clab-arista.yml"
 
-      - name: "Wait for Arista CEOS to be ready"
-        uses: "jakejarvis/wait-action@master"
-        with:
-          time: "10"
+      - name: "Apply Arista CEOS configuration"
+        run: |
+          for _ in $(seq 1 36); do
+            if sudo docker exec clab-arista-testing-ceos \
+              Cli -p 15 -c "configure replace flash:ceos-startup-template.cfg"; then
+              exit 0
+            fi
+            sleep 5
+          done
+          sudo docker logs clab-arista-testing-ceos
+          exit 1
 
-      - name: "Change ownership of Containerlab files"
-        run: "sudo chown -R $USER clab-arista-testing.yml"
+      - name: "Wait for Arista CEOS to be ready"
+        run: |
+          for _ in $(seq 1 36); do
+            if nc -z -w 2 172.200.101.11 830; then
+              exit 0
+            fi
+            sleep 5
+          done
+          sudo docker logs clab-arista-testing-ceos
+          exit 1
 
       - name: Install dependencies
         run: |
-          pip install poetry
+          pip install "poetry==$POETRY_VERSION"
           poetry install --no-interaction
+
+      - name: Test against modern Nornir
+        if: matrix.python-version == '3.12'
+        run: poetry run python -m pip install "nornir==3.6.*"
 
       - name: Pytest
         run: |
           poetry run pytest --cov=nornir_netconf --cov-report=xml -vv
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v1
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+
+      - name: "Destroy Arista CEOS"
+        if: always() && steps.deploy.outcome == 'success'
+        run: "sudo containerlab destroy -t clab-files/clab-arista.yml --cleanup"
+
   publish_gh:
     needs:
       - "test"
