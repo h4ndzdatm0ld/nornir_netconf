@@ -1,53 +1,32 @@
-"""Test Get Schemas from all vendors."""
+"""Download an advertised YANG schema from each router."""
 
+import re
 from pathlib import Path
-from typing import Dict
-
-from nornir.core.filter import F
 
 from nornir_netconf.plugins.tasks import netconf_get, netconf_get_schemas
-from tests.conftest import skip_integration_tests, xml_dict
+from tests.integration.replies import reply_data
 
-# from nornir_utils.plugins.functions import print_result
+SCHEMA_FILTER = '<netconf-state xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"><schemas/></netconf-state>'
 
 
-@skip_integration_tests
-def test_netconf_capabilities_get_schema(nornir, schema_path):
-    """Test NETCONF Capabilities + Get Schemas success."""
-    nr = nornir.filter(F(groups__contains="integration"))
-    hosts = list(nr.inventory.hosts.keys())
-    schema_map: Dict[str, str] = {}
+def test_download_schema(nornir, device_name, tmp_path):
+    nr = nornir.filter(name=device_name)
+    result = nr.run(netconf_get, path=SCHEMA_FILTER, filter_type="subtree")[device_name]
+    assert not result.failed, result.exception
+    data = reply_data(result.result.rpc.data_xml)
+    identifier = data.findtext("{*}netconf-state/{*}schemas/{*}schema/{*}identifier")
+    assert identifier
 
-    filter = """
-    <netconf-state xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring">
-        <schemas>
-        </schemas>
-    </netconf-state>
-    """
-    result = nr.run(netconf_get, path=filter, filter_type="subtree")
-    for host in hosts:
-        assert not result[host][0].failed
-        parsed = xml_dict(result[host][0].result.rpc.data_xml)
-        if "rpc-reply" in list(parsed.keys()):
-            first_schema = parsed["rpc-reply"]["data"]["netconf-state"]["schemas"]["schema"][0]
-
-        else:
-            first_schema = parsed["data"]["netconf-state"]["schemas"]["schema"][0]
-        schema_map.setdefault(host, first_schema["identifier"])
-        # example = {
-        #     "identifier": "iana-if-type",
-        #     "version": "2014-05-08",
-        #     "format": "yang",
-        #     "namespace": "urn:ietf:params:xml:ns:yang:iana-if-type",
-        #     "location": "NETCONF",
-        # }
-    for host in hosts:
-        nr = nornir.filter(name=host)
-        schema = nr.run(netconf_get_schemas, schemas=[schema_map[host]], schema_path=schema_path)
-        assert schema[host].result.files
-        assert not schema[host].result.errors
-        assert schema[host].result.directory
-        content = Path(schema[host].result.files[0]).read_text(encoding="utf-8")
-        schema_text = content.lstrip()
-        assert "module " in schema_text or "submodule " in schema_text
-        assert not schema_text.startswith("<rpc-reply")
+    result = nr.run(netconf_get_schemas, schemas=[identifier], schema_path=str(tmp_path))[device_name]
+    assert not result.failed, result.exception
+    download = result.result
+    assert not download.errors, download.errors
+    assert download.directory == str(tmp_path)
+    assert download.files == [str(tmp_path / f"{identifier}.yang")]
+    content = Path(download.files[0]).read_text(encoding="utf-8")
+    # Modules may start with comments, quote the name, or mention <rpc-reply> inside a description.
+    declaration = re.match(
+        r"""(?:\s|//[^\n]*(?:\n|$)|/\*.*?\*/)*(?:sub)?module\s+(["']?)([\w.-]+)\1\s*\{""", content, re.S
+    )
+    assert declaration, f"Missing YANG declaration for {identifier}: {content[:160]!r}"
+    assert declaration.group(2) == identifier

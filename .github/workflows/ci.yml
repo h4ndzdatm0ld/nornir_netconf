@@ -39,7 +39,7 @@ jobs:
           poetry run mypy .
 
   test:
-    name: Testing on Python ${{ matrix.python-version }}${{ matrix.full_lab && ' (cEOS, IOS XE, IOS XR, SR OS)' || '' }}
+    name: Testing on Python ${{ matrix.python-version }} (cEOS, IOS XE, IOS XR, SR OS)
     # Python 3.9 is unavailable on Ubuntu 26.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -51,16 +51,11 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.9", "3.10", "3.11", "3.12"]
-        include:
-          # Boot the three VM-backed routers once per run alongside cEOS.
-          - python-version: "3.11"
-            full_lab: true
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Check KVM for the Cisco and Nokia VMs
-        if: matrix.full_lab
         run: |
           free -h
           df -h /var/lib/docker
@@ -85,7 +80,6 @@ jobs:
           sudo bash -c "$(curl -sL https://get.containerlab.dev)" -- -v "$CONTAINERLAB_VERSION"
 
       - name: Start Cisco IOS XE, IOS XR and Nokia SR OS
-        if: matrix.full_lab
         id: routers
         run: sudo containerlab deploy -t clab-files/clab-topo-netconf.yml
 
@@ -126,7 +120,6 @@ jobs:
         run: poetry run python -m pip install "nornir==3.6.*"
 
       - name: Wait for all four NETCONF sessions
-        if: matrix.full_lab
         timeout-minutes: 18
         shell: bash
         run: |
@@ -146,28 +139,53 @@ jobs:
 
       - name: Pytest
         env:
-          SKIP_INTEGRATION_TESTS: ${{ matrix.full_lab && 'False' || 'True' }}
-          SROS_EPHEMERAL_LAB: ${{ matrix.full_lab && '1' || '0' }}
+          SKIP_INTEGRATION_TESTS: "False"
+          SROS_EPHEMERAL_LAB: "1"
         run: |
           poetry run pytest --cov=nornir_netconf --cov-report=xml --junitxml="$RUNNER_TEMP/results.xml" -vv
 
-      - name: Require all vendor and shared integration suites
-        if: matrix.full_lab
+      - name: Verify shared NETCONF operations on each lab device
         shell: bash
         run: |
-          python - "$RUNNER_TEMP/results.xml" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          python - "$RUNNER_TEMP/results.xml" <<'PYTHON' | tee -a "$GITHUB_STEP_SUMMARY"
           import sys
           from xml.etree import ElementTree
 
-          results = ElementTree.parse(sys.argv[1]).findall(".//testcase")
-          print("## NETCONF integration tests")
-          for suite in ("arista", "iosxe", "iosxr", "sros", "common"):
-              cases = [c for c in results if c.get("classname", "").startswith(f"tests.integration.{suite}.")]
-              skipped = sum(c.find("skipped") is not None for c in cases)
-              print(f"- {suite} — {len(cases)} collected, {skipped} skipped")
-              if not cases or skipped:
-                  sys.exit(f"Missing or skipped integration tests in {suite}")
-          PY
+          devices = {"ceos", "iosxe_rtr", "iosxr_rtr", "nokia_rtr"}
+          passed = {device: set() for device in devices}
+          for case in ElementTree.parse(sys.argv[1]).iter("testcase"):
+              module = case.get("classname", "")
+              if not module.startswith("tests.integration."):
+                  continue
+              name = case.attrib["name"]
+              if any(case.find(tag) is not None for tag in ("skipped", "failure", "error")):
+                  sys.exit(f"Integration case did not pass: {module}.{name}")
+              if not module.startswith("tests.integration.common."):
+                  continue
+              operation, _, params = name.partition("[")
+              tokens = params.removesuffix("]").split("-")
+              hosts = [token for token in tokens if token in devices]
+              if len(hosts) != 1:
+                  sys.exit(f"Shared case must identify exactly one device: {module}.{name}")
+              device = hosts[0]
+              tokens.remove(device)
+              passed[device].add((operation, *tokens))
+
+          required = {
+              "test_netconf_capabilities", "test_get", "test_get_subtree", "test_get_config_subtree",
+              "test_get_running_config", "test_download_schema", "test_lock_unlock", "test_duplicate_lock",
+              "test_edit_running_config", "test_ssh_configuration",
+          }
+          all_cases = set.union(*passed.values())
+          absent = required - {op for op, *_ in all_cases}
+          if absent:
+              sys.exit(f"Missing shared operations: {sorted(absent)}")
+          print("## Shared NETCONF integration cases")
+          for device, cases in sorted(passed.items()):
+              if cases != all_cases:
+                  sys.exit(f"{device} missing shared cases: {sorted(all_cases - cases)}")
+              print(f"- {device} — {len(cases)} passing operation and parameter combinations")
+          PYTHON
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
@@ -175,7 +193,7 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Inspect failed lab
-        if: failure() && matrix.full_lab
+        if: failure()
         run: |
           docker ps -a
           free -h

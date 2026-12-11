@@ -395,13 +395,20 @@ For a local check without routers, run `poetry install` and `poetry run pytest t
 
 ### Integration Tests
 
-The **CI** workflow runs on pushes, pull requests, and manual dispatches. The Python 3.11
-job boots all four platforms together so the shared capability, schema, and lock tests
-can exercise multiple devices. The Python 3.9, 3.10, and 3.12 jobs use cEOS only.
+The **CI** workflow runs on pushes, pull requests, and manual dispatches. Each Python
+version (3.9 through 3.12) boots Arista cEOS, Cisco IOS XE, Cisco IOS XR, and Nokia
+SR OS and runs the same integration cases on every device. The job summary reports
+passing cases per device. A missing device, operation, or parameter variant fails CI.
 Tag publishing waits for the whole matrix to pass.
 
+The suite covers SSH configuration, capabilities, filtered and unfiltered reads,
+schema downloads, lock/unlock and duplicate locks, plus edits through both the task
+and raw RPC interfaces. Read filters and edit payloads use each router's YANG models.
+Every edit changes a value and verifies it in the running configuration. Devices
+advertising validation receive a validate RPC. Candidate edits also require a commit.
+
 The Cisco and Nokia images run virtual machines inside containers. The Linux host
-needs working KVM, including nested virtualization when the host is a VM. The full
+needs working KVM, including nested virtualization when the host is a VM. Each
 job checks guest creation, deploys both topologies, verifies the inventory addresses
 against Docker, and waits for NETCONF capabilities before running pytest. If boot
 times out, CI rebuilds the VM lab once. A second timeout, a missing suite, or any

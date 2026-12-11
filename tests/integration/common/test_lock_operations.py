@@ -1,72 +1,51 @@
-"""Test NETCONF lock - integration."""
+"""Test NETCONF locking with the cached connection and an explicit session."""
 
 import pytest
+from ncclient.manager import Manager
+from ncclient.operations.rpc import RPCError
 
-from nornir_netconf.plugins.tasks import netconf_lock
-from tests.conftest import (
-    eval_multi_result,
-    eval_multi_task_result,
-    skip_integration_tests,
-)
-
-GROUP_NAME = "integration"
+from nornir_netconf.plugins.helpers import RpcResult
+from nornir_netconf.plugins.tasks import netconf_capabilities, netconf_lock
+from tests.integration.replies import assert_ok
 
 
-@skip_integration_tests
-@pytest.mark.parametrize(
-    "datastore, expected_hosts", [("running", ["ceos", "iosxe_rtr"]), ("candidate", ["iosxr_rtr", "nokia_rtr"])]
-)
-def test_netconf_lock_and_unlock_datastore(nornir, datastore, expected_hosts):
-    """Test Netconf Lock and Unlock with manager carrying."""
-    nr = nornir.filter(lock_datastore=datastore)
-    result = nr.run(netconf_lock, datastore=datastore, operation="lock")
-    eval_multi_result(expected_hosts, result)
-    result = nr.run(netconf_lock, datastore=datastore, operation="unlock")
-    assert set(expected_hosts) == set(list(result.keys()))
-    eval_multi_result(expected_hosts, result)
+@pytest.mark.parametrize("session", ["cached", "explicit"])
+def test_lock_unlock(nornir, device_name, session):
+    nr = nornir.filter(name=device_name)
+    datastore = nr.inventory.hosts[device_name]["lock_datastore"]
+    manager = None
+    if session == "explicit":
+        capabilities = nr.run(netconf_capabilities)[device_name]
+        assert not capabilities.failed, capabilities.exception
+        manager = capabilities.result.manager
+        if ":candidate" in capabilities.result.rpc:
+            datastore = "candidate"
+
+    locked = nr.run(netconf_lock, datastore=datastore, operation="lock", manager=manager)[device_name]
+    assert not locked.failed, locked.exception
+    try:
+        assert isinstance(locked.result, RpcResult)
+        assert isinstance(locked.result.manager, Manager)
+        assert_ok(locked.result.rpc)
+        if session == "explicit":
+            assert locked.result.manager is manager
+    finally:
+        unlocked = nr.run(netconf_lock, datastore=datastore, operation="unlock", manager=manager)[device_name]
+        assert not unlocked.failed, unlocked.exception
+        assert_ok(unlocked.result.rpc)
 
 
-def global_lock(task, datastore: str, operation: str):
-    """Test global lock operation of 'running' datastore."""
-    if operation == "unlock":
-        manager = task.host["manager"]
-        print(manager)
-    else:
-        manager = None
-    result = task.run(netconf_lock, datastore=datastore, operation=operation, manager=manager)
-    task.host["manager"] = result.result.manager
-    if hasattr(result.result.rpc, "ok"):
-        assert result.result.rpc.ok
-    assert not result.failed
-
-
-@skip_integration_tests
-@pytest.mark.parametrize(
-    "datastore, expected_hosts", [("running", ["ceos", "iosxe_rtr"]), ("candidate", ["iosxr_rtr", "nokia_rtr"])]
-)
-def test_netconf_global_lock(datastore, expected_hosts, nornir):
-    """Test Netconf Lock and Unlock with carried manager session."""
-    nr = nornir.filter(lock_datastore=datastore)
-    result = nr.run(global_lock, datastore=datastore, operation="lock")
-    eval_multi_task_result(expected_hosts, result)
-    result = nr.run(global_lock, datastore=datastore, operation="unlock")
-    eval_multi_task_result(expected_hosts, result)
-
-
-@skip_integration_tests
-@pytest.mark.parametrize(
-    "datastore, expected_hosts", [("running", ["ceos", "iosxe_rtr"]), ("candidate", ["iosxr_rtr", "nokia_rtr"])]
-)
-def test_netconf_lock_lock_failed(datastore, expected_hosts, nornir):
-    """Test Netconf Lock and attempting second lock - failed."""
-    nr = nornir.filter(lock_datastore=datastore)
-    result = nr.run(global_lock, datastore=datastore, operation="lock")
-    eval_multi_task_result(expected_hosts, result)
-    result = nr.run(global_lock, datastore=datastore, operation="lock")
-    assert set(expected_hosts) == set(list(result.keys()))
-    for host in expected_hosts:
-        for task in range(len(result[host])):
-            assert result[host][task].failed
-    # The intentional second lock failure excludes these hosts from normal runs.
-    result = nr.run(global_lock, datastore=datastore, operation="unlock", on_failed=True)
-    eval_multi_task_result(expected_hosts, result)
+def test_duplicate_lock(nornir, device_name):
+    nr = nornir.filter(name=device_name)
+    datastore = nr.inventory.hosts[device_name]["lock_datastore"]
+    locked = nr.run(netconf_lock, datastore=datastore)[device_name]
+    assert not locked.failed, locked.exception
+    try:
+        assert_ok(locked.result.rpc)
+        duplicate = nr.run(netconf_lock, datastore=datastore)[device_name]
+        assert duplicate.failed, "The device accepted a second lock on the same datastore"
+        assert isinstance(duplicate.exception, RPCError), duplicate.exception
+    finally:
+        unlocked = nr.run(netconf_lock, datastore=datastore, operation="unlock", on_failed=True)[device_name]
+        assert not unlocked.failed, unlocked.exception
+        assert_ok(unlocked.result.rpc)
