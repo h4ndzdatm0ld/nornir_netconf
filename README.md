@@ -393,6 +393,14 @@ docker-compose build && docker-compose run test
 
 For a local check without routers, run `poetry install` and `poetry run pytest tests/unit`.
 
+### Compatibility checks
+
+The package supports ncclient 0.6.9 and later. CI runs unit tests with the latest
+compatible ncclient on Python 3.9–3.14 and with 0.6.9 on Python 3.9–3.11.
+Separate Python 3.11 jobs exercise the shared cEOS cases with both versions.
+The multi-vendor lab uses the locked ncclient version because 0.6.9 lacks the
+SR OS device handler.
+
 ### Integration Tests
 
 The **CI** workflow runs on pushes, pull requests, and manual dispatches. Each Python
