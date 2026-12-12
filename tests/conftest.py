@@ -4,14 +4,12 @@ import os
 import shutil
 import time
 from distutils.util import strtobool
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 import pytest
 import xmltodict
 from nornir import InitNornir
 from nornir.core.state import GlobalState
-from nornir.core.task import Result
-from nornir_utils.plugins.functions import print_result
 
 
 def is_truthy(value: str) -> bool:
@@ -30,7 +28,6 @@ skip_integration_tests = pytest.mark.skipif(
 
 global_data = GlobalState(dry_run=True)
 DIR_PATH = os.path.dirname(os.path.realpath(__file__))
-CONFIGS_DIR = f"{DIR_PATH}/test_data/configs"
 
 # If NORNIR_LOG set to True, the log won't be deleted in teardown.
 nornir_logfile = os.environ.get("NORNIR_LOG", False)
@@ -161,25 +158,6 @@ def xml_dict(xml: str) -> Dict[str, Any]:
         Dict: XML converted to Dict
     """
     return xmltodict.parse(str(xml))
-
-
-def eval_multi_task_result(hosts: List, result: Result) -> None:
-    """Repeatable multi host common test operation when running multi tasks."""
-    print_result(result)
-    assert set(hosts) == set(list(result.keys()))
-    for host in hosts:
-        for task in range(len(result[host])):
-            assert not result[host][task].failed
-
-
-def eval_multi_result(hosts: List, result: Result) -> None:
-    """Repeatable multi host common test operation."""
-    print_result(result)
-    assert set(hosts) == set(list(result.keys()))
-    for host in hosts:
-        if hasattr(result[host].result.rpc, "ok"):
-            assert result[host].result.rpc.ok
-        assert not result[host].failed
 
 
 @pytest.fixture(autouse=True, scope="module")

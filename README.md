@@ -395,13 +395,34 @@ For a local check without routers, run `poetry install` and `poetry run pytest t
 
 ### Integration Tests
 
-The **CI** workflow runs on pushes, pull requests, and manual dispatches. The Python 3.11
-job boots all four platforms together so the shared capability, schema, and lock tests
-can exercise multiple devices. The Python 3.9, 3.10, and 3.12 jobs use cEOS only.
+The **CI** workflow runs on pushes, pull requests, and manual dispatches. Each Python
+version (3.9 through 3.12) normally boots Arista cEOS, Cisco IOS XE, Cisco IOS XR, and Nokia
+SR OS and runs the same integration cases on every device. The job summary reports
+passing cases per device. A missing required device, operation, or parameter variant fails CI.
 Tag publishing waits for the whole matrix to pass.
 
+The suite covers SSH configuration, capabilities, filtered and unfiltered reads,
+schema downloads, lock/unlock and duplicate locks, plus edits through both the task
+and raw RPC interfaces. Read filters and edit payloads use each router's YANG models.
+All devices exercise unfiltered running configuration reads. For operational
+`get`, IOS XE uses the native subtree to avoid a timeout, and IOS XR must return
+its specific error for an unfiltered request. Both also verify a filtered response.
+
+Every edit changes a value and verifies it in the running configuration. Devices
+advertising validation receive a validate RPC. Candidate edits also require a commit.
+
+The CI workflow requests up to eight standard Ubuntu runners per Python version to obtain
+an Intel host. On the sampled AMD EPYC runners, XRv 6.1.3 stalled before NETCONF
+while the other three devices booted. CI checks the CPU before downloading router
+images. The first Intel runner executes the full suite. If all eight runners are
+AMD, the last one omits IOS XR from deployment, readiness checks and test collection.
+CI reports the omission in a warning and the job summary. All cases must still pass
+on cEOS, IOS XE and SR OS. This fallback can satisfy the matrix for tag publishing.
+A boot or test failure on an Intel runner never triggers the fallback.
+
 The Cisco and Nokia images run virtual machines inside containers. The Linux host
-needs working KVM, including nested virtualization when the host is a VM. The full
+needs working KVM, including nested virtualization when the host is a VM.
+Containerlab delays IOS XE and SR OS by 45 seconds to give IOS XR a head start. Each
 job checks guest creation, deploys both topologies, verifies the inventory addresses
 against Docker, and waits for NETCONF capabilities before running pytest. If boot
 times out, CI rebuilds the VM lab once. A second timeout, a missing suite, or any
@@ -413,7 +434,7 @@ reads the service and loopback back from the running datastore.
 For a local full-lab run, use a dedicated Linux lab host with Docker, Containerlab,
 and access to the router images. The tests change device configuration. The default
 Compose service starts only cEOS. Deploy both topologies and apply the cEOS startup
-configuration as shown in [the workflow](.github/workflows/ci.yml). Run the following
+configuration as shown in [the workflow](.github/workflows/test-lab.yml). Run the following
 from the repository root once both labs are up.
 
 ```bash

@@ -17,10 +17,13 @@ topology:
     xrv-p1:
       kind: "vr-xrv"
       mgmt-ipv4: "172.200.100.11"
+    # Give XRv a head start before the other two guests begin booting.
     sros-p2:
+      startup-delay: 45
       kind: "vr-sros"
       mgmt-ipv4: "172.200.100.12"
     vr-csr-1:
+      startup-delay: 45
       kind: "vr-csr"
       mgmt-ipv4: "172.200.100.13"
   links:

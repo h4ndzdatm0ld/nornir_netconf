@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import sys
 import time
 
@@ -17,6 +18,13 @@ CONTAINERS = {
     "iosxr_rtr": "clab-netconf-testing-xrv-p1",
     "nokia_rtr": "clab-netconf-testing-sros-p2",
 }
+
+
+def lab_devices():
+    """Only omit XRv when CI exhausts its Intel runner allocations."""
+    if os.environ.get("NETCONF_SKIP_XR") == "1":
+        return tuple(name for name in CONTAINERS if name != "iosxr_rtr")
+    return tuple(CONTAINERS)
 
 
 def main():
@@ -38,7 +46,9 @@ def main():
     ).filter(F(groups__contains="integration"))
     if set(nr.inventory.hosts) != set(CONTAINERS):
         sys.exit("The integration inventory does not match the expected lab devices.")
-    for name, host in nr.inventory.hosts.items():
+    pending = set(lab_devices())
+    for name in pending:
+        host = nr.inventory.hosts[name]
         options = host.get_connection_parameters("netconf")
         if not options.hostname or addresses.get(CONTAINERS[name]) != options.hostname:
             sys.exit(f"Refusing to contact {name}: its local container does not own {options.hostname}.")
@@ -47,7 +57,6 @@ def main():
         host.connection_options["netconf"] = options
 
     # A vrnetlab port forward can accept TCP long before the guest supports NETCONF.
-    pending = set(CONTAINERS)
     deadline = time.monotonic() + 12 * 60
     while pending:
         print("Checking NETCONF on", ", ".join(sorted(pending)))

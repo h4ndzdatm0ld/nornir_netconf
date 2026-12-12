@@ -6,8 +6,7 @@ on: # yamllint disable-line rule:truthy rule:comments
   workflow_dispatch:
 
 env:
-  POETRY_VERSION: "1.8.5"
-  CONTAINERLAB_VERSION: "0.79.0"
+  POETRY_VERSION: &poetry-version "1.8.5"
 
 jobs:
   linters:
@@ -39,10 +38,7 @@ jobs:
           poetry run mypy .
 
   test:
-    name: Testing on Python ${{ matrix.python-version }}${{ matrix.full_lab && ' (cEOS, IOS XE, IOS XR, SR OS)' || '' }}
-    # Python 3.9 is unavailable on Ubuntu 26.04.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    name: Testing on Python ${{ matrix.python-version }} (cEOS, IOS XE, IOS XR, SR OS)
     permissions:
       contents: read
     needs:
@@ -51,144 +47,12 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.9", "3.10", "3.11", "3.12"]
-        include:
-          # Boot the three VM-backed routers once per run alongside cEOS.
-          - python-version: "3.11"
-            full_lab: true
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Check KVM for the Cisco and Nokia VMs
-        if: matrix.full_lab
-        run: |
-          free -h
-          df -h /var/lib/docker
-          sudo python3 - <<'PY'
-          import fcntl
-          import os
-
-          with open("/dev/kvm", "rb+", buffering=0) as kvm:
-              # KVM_CREATE_VM tests actual virtualization access, not just CPU flags.
-              os.close(fcntl.ioctl(kvm, 0xAE01, 0))
-          print("KVM guest creation succeeded")
-          PY
-
-      - name: Setup python
-        uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python-version }}
-          architecture: x64
-
-      - name: "Install Containerlab"
-        run: |
-          sudo bash -c "$(curl -sL https://get.containerlab.dev)" -- -v "$CONTAINERLAB_VERSION"
-
-      - name: Start Cisco IOS XE, IOS XR and Nokia SR OS
-        if: matrix.full_lab
-        id: routers
-        run: sudo containerlab deploy -t clab-files/clab-topo-netconf.yml
-
-      - name: "Start Arista CEOS"
-        id: deploy
-        run: "sudo containerlab deploy -t clab-files/clab-arista.yml"
-
-      - name: "Apply Arista CEOS configuration"
-        run: |
-          for _ in $(seq 1 36); do
-            if sudo docker exec clab-arista-testing-ceos \
-              Cli -p 15 -c "configure replace flash:ceos-startup-template.cfg"; then
-              exit 0
-            fi
-            sleep 5
-          done
-          sudo docker logs clab-arista-testing-ceos
-          exit 1
-
-      - name: "Wait for Arista CEOS to be ready"
-        run: |
-          for _ in $(seq 1 36); do
-            if nc -z -w 2 172.200.101.11 830; then
-              exit 0
-            fi
-            sleep 5
-          done
-          sudo docker logs clab-arista-testing-ceos
-          exit 1
-
-      - name: Install dependencies
-        run: |
-          pip install "poetry==$POETRY_VERSION"
-          poetry install --no-interaction
-
-      - name: Test against modern Nornir
-        if: matrix.python-version == '3.12'
-        run: poetry run python -m pip install "nornir==3.6.*"
-
-      - name: Wait for all four NETCONF sessions
-        if: matrix.full_lab
-        timeout-minutes: 18
-        shell: bash
-        run: |
-          wait_for_lab() {
-            docker network inspect nornir-netconf-testing nornir-netconf-testing-arista |
-              timeout --kill-after=10s 8m poetry run python -u -m tests.wait_for_netconf
-          }
-          # A VM can hang during boot. Retry only that timeout, never a test failure.
-          wait_for_lab || {
-            status=$?
-            if [[ "$status" != 124 ]]; then exit "$status"; fi
-            echo "::warning::NETCONF startup timed out. Rebuilding the VM lab once."
-            docker ps -a
-            sudo containerlab redeploy --cleanup -t clab-files/clab-topo-netconf.yml
-            wait_for_lab
-          }
-
-      - name: Pytest
-        env:
-          SKIP_INTEGRATION_TESTS: ${{ matrix.full_lab && 'False' || 'True' }}
-          SROS_EPHEMERAL_LAB: ${{ matrix.full_lab && '1' || '0' }}
-        run: |
-          poetry run pytest --cov=nornir_netconf --cov-report=xml --junitxml="$RUNNER_TEMP/results.xml" -vv
-
-      - name: Require all vendor and shared integration suites
-        if: matrix.full_lab
-        shell: bash
-        run: |
-          python - "$RUNNER_TEMP/results.xml" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
-          import sys
-          from xml.etree import ElementTree
-
-          results = ElementTree.parse(sys.argv[1]).findall(".//testcase")
-          print("## NETCONF integration tests")
-          for suite in ("arista", "iosxe", "iosxr", "sros", "common"):
-              cases = [c for c in results if c.get("classname", "").startswith(f"tests.integration.{suite}.")]
-              skipped = sum(c.find("skipped") is not None for c in cases)
-              print(f"- {suite} — {len(cases)} collected, {skipped} skipped")
-              if not cases or skipped:
-                  sys.exit(f"Missing or skipped integration tests in {suite}")
-          PY
-
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v7
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-
-      - name: Inspect failed lab
-        if: failure() && matrix.full_lab
-        run: |
-          docker ps -a
-          free -h
-          df -h /var/lib/docker
-          docker stats --no-stream
-
-      - name: Destroy Cisco and Nokia VMs
-        if: always() && (steps.routers.outcome == 'success' || steps.routers.outcome == 'failure')
-        run: sudo containerlab destroy -t clab-files/clab-topo-netconf.yml --cleanup
-
-      - name: "Destroy Arista CEOS"
-        if: always() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure')
-        run: "sudo containerlab destroy -t clab-files/clab-arista.yml --cleanup"
+    uses: ./.github/workflows/test-lab.yml
+    with:
+      python-version: ${{ matrix.python-version }}
+      poetry-version: *poetry-version
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   publish_gh:
     needs:
