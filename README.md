@@ -411,6 +411,12 @@ its specific error for an unfiltered request. Both also verify a filtered respon
 Every edit changes a value and verifies it in the running configuration. Devices
 advertising validation receive a validate RPC. Candidate edits also require a commit.
 
+The CI workflow requests up to eight standard Ubuntu runners per Python version to obtain
+an Intel host. On the sampled AMD EPYC runners, XRv 6.1.3 stalled before NETCONF
+while the other three devices booted. CI checks the CPU before downloading router
+images. On the first Intel runner it executes the full suite once. An exhausted
+allocation limit or a failed test fails that Python job and blocks tag publishing.
+
 The Cisco and Nokia images run virtual machines inside containers. The Linux host
 needs working KVM, including nested virtualization when the host is a VM.
 Containerlab delays IOS XE and SR OS by 45 seconds to give IOS XR a head start. Each

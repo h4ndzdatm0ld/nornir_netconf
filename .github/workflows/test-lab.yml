@@ -1,0 +1,298 @@
+---
+name: NETCONF lab tests
+on: # yamllint disable-line rule:truthy rule:comments
+  workflow_call:
+    inputs:
+      python-version:
+        required: true
+        type: string
+      poetry-version:
+        required: true
+        type: string
+    secrets:
+      CODECOV_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  POETRY_VERSION: ${{ inputs.poetry-version }}
+  CONTAINERLAB_VERSION: "0.79.0"
+
+jobs:
+  allocation_1:
+    # Python 3.9 is unavailable on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs: &host
+      cpu_vendor: ${{ steps.cpu.outputs.vendor }}
+      suite_passed: ${{ steps.suite.outcome == 'success' }}
+    steps: &lab
+      - name: Check CPU vendor for classic Cisco XRv 6.1.3
+        id: cpu
+        shell: bash
+        run: |
+          vendor=$(awk '$1 == "vendor_id" { print $3; exit }' /proc/cpuinfo)
+          case "$vendor" in
+            GenuineIntel) echo "Intel runner allocated for the four-router lab." ;;
+            AuthenticAMD) echo "Requesting a fresh runner for the XRv 6.1.3 lab (AMD host)." ;;
+            *) echo "::error::Unrecognized CPU vendor '$vendor'"; exit 1 ;;
+          esac
+          echo "vendor=$vendor" >> "$GITHUB_OUTPUT"
+
+      - name: Fail when compatible runner allocations are exhausted
+        if: github.job == 'allocation_8' && steps.cpu.outputs.vendor == 'AuthenticAMD'
+        run: |
+          echo "::error::All eight runners were AMD. Re-run failed jobs to request fresh hardware."
+          exit 1
+
+      - uses: actions/checkout@v7
+        if: &intel steps.cpu.outputs.vendor == 'GenuineIntel'
+        with:
+          persist-credentials: false
+      - name: Check KVM for the Cisco and Nokia VMs
+        if: *intel
+        run: |
+          lscpu
+          free -h
+          df -h /var/lib/docker
+          sudo python3 - <<'PY'
+          import fcntl
+          import os
+
+          with open("/dev/kvm", "rb+", buffering=0) as kvm:
+              # KVM_CREATE_VM tests actual virtualization access, not just CPU flags.
+              os.close(fcntl.ioctl(kvm, 0xAE01, 0))
+          print("KVM guest creation succeeded")
+          PY
+
+      - name: Setup python
+        if: *intel
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+          architecture: x64
+
+      - name: "Install Containerlab"
+        if: *intel
+        run: |
+          sudo bash -c "$(curl -sL https://get.containerlab.dev)" -- -v "$CONTAINERLAB_VERSION"
+
+      - name: Start Cisco IOS XE, IOS XR and Nokia SR OS
+        if: *intel
+        id: routers
+        run: sudo containerlab deploy -t clab-files/clab-topo-netconf.yml
+
+      - name: "Start Arista CEOS"
+        if: *intel
+        id: deploy
+        run: "sudo containerlab deploy -t clab-files/clab-arista.yml"
+
+      - name: "Apply Arista CEOS configuration"
+        if: *intel
+        run: |
+          for _ in $(seq 1 36); do
+            if sudo docker exec clab-arista-testing-ceos \
+              Cli -p 15 -c "configure replace flash:ceos-startup-template.cfg"; then
+              exit 0
+            fi
+            sleep 5
+          done
+          sudo docker logs clab-arista-testing-ceos
+          exit 1
+
+      - name: "Wait for Arista CEOS to be ready"
+        if: *intel
+        run: |
+          for _ in $(seq 1 36); do
+            if nc -z -w 2 172.200.101.11 830; then
+              exit 0
+            fi
+            sleep 5
+          done
+          sudo docker logs clab-arista-testing-ceos
+          exit 1
+
+      - name: Install dependencies
+        if: *intel
+        run: |
+          pip install "poetry==$POETRY_VERSION"
+          poetry install --no-interaction
+
+      - name: Test against modern Nornir
+        if: steps.cpu.outputs.vendor == 'GenuineIntel' && inputs.python-version == '3.12'
+        run: poetry run python -m pip install "nornir==3.6.*"
+
+      - name: Wait for all four NETCONF sessions
+        if: *intel
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          wait_for_lab() {
+            docker network inspect nornir-netconf-testing nornir-netconf-testing-arista |
+              timeout --kill-after=10s 6m poetry run python -u -m tests.wait_for_netconf
+          }
+          # Retry boot timeouts only. Keep pytest outside the retry loop.
+          for attempt in 1 2; do
+            if wait_for_lab; then exit 0; else status=$?; fi
+            if [[ "$status" != 124 ]]; then exit "$status"; fi
+            docker top clab-netconf-testing-xrv-p1 -eo pid,comm,etime,pcpu,rss || true
+            docker logs clab-netconf-testing-xrv-p1 2>&1 |
+              grep -Fo -e 'Starting XRV_vm' -e 'matched login prompt' -e 'applying bootstrap configuration' \
+                -e 'IOS XR system configuration is complete' -e 'Startup complete in:' -e 'KVM error, restarting' |
+              tail -15 || true
+            if [[ "$attempt" == 2 ]]; then exit "$status"; fi
+            echo "::warning::NETCONF startup timed out on attempt $attempt. Rebuilding the VM lab."
+            docker ps -a
+            docker stats --no-stream
+            sudo containerlab redeploy --cleanup -t clab-files/clab-topo-netconf.yml
+          done
+
+      - name: Pytest
+        if: *intel
+        env:
+          SKIP_INTEGRATION_TESTS: "False"
+          SROS_EPHEMERAL_LAB: "1"
+        run: |
+          poetry run pytest --durations=10 --cov=nornir_netconf --cov-report=xml --junitxml="$RUNNER_TEMP/results.xml" -vv
+
+      - name: Verify shared NETCONF operations on each lab device
+        id: suite
+        if: *intel
+        shell: bash
+        run: |
+          python - "$RUNNER_TEMP/results.xml" <<'PYTHON' | tee -a "$GITHUB_STEP_SUMMARY"
+          import sys
+          from xml.etree import ElementTree
+
+          devices = {"ceos", "iosxe_rtr", "iosxr_rtr", "nokia_rtr"}
+          passed = {device: set() for device in devices}
+          for case in ElementTree.parse(sys.argv[1]).iter("testcase"):
+              module = case.get("classname", "")
+              if not module.startswith("tests.integration."):
+                  continue
+              name = case.attrib["name"]
+              if any(case.find(tag) is not None for tag in ("skipped", "failure", "error")):
+                  sys.exit(f"Integration case did not pass: {module}.{name}")
+              operation, _, params = name.partition("[")
+              tokens = params.removesuffix("]").split("-")
+              hosts = [token for token in tokens if token in devices]
+              if len(hosts) != 1:
+                  sys.exit(f"Shared case must identify exactly one device: {module}.{name}")
+              device = hosts[0]
+              tokens.remove(device)
+              passed[device].add((module, operation, *tokens))
+
+          required = {
+              ("test_netconf_capabilities",), ("test_get",), ("test_get_subtree",),
+              ("test_get_config_subtree",), ("test_get_running_config",), ("test_download_schema",),
+              ("test_lock_unlock", "cached"), ("test_lock_unlock", "explicit"), ("test_duplicate_lock",),
+              ("test_edit_running_config", "task"), ("test_edit_running_config", "rpc"),
+              *(("test_ssh_configuration", mode) for mode in ("default", "missing", "global", "host")),
+          }
+          all_cases = set.union(*passed.values())
+          absent = required - {case[1:] for case in all_cases}
+          if absent:
+              sys.exit(f"Missing required integration cases: {sorted(absent)}")
+          print("## Shared NETCONF integration cases")
+          for device, cases in sorted(passed.items()):
+              if cases != all_cases:
+                  sys.exit(f"{device} missing shared cases: {sorted(all_cases - cases)}")
+              print(f"- {device} — {len(cases)} passing operation and parameter combinations")
+          PYTHON
+
+      - name: Upload coverage to Codecov
+        if: *intel
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+
+      - name: Inspect failed lab
+        if: failure() && steps.cpu.outputs.vendor == 'GenuineIntel'
+        run: |
+          docker ps -a
+          free -h
+          df -h /var/lib/docker
+          docker stats --no-stream
+
+      - name: Destroy Cisco and Nokia VMs
+        if: always() && (steps.routers.outcome == 'success' || steps.routers.outcome == 'failure')
+        run: sudo containerlab destroy -t clab-files/clab-topo-netconf.yml --cleanup
+
+      - name: "Destroy Arista CEOS"
+        if: always() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure')
+        run: "sudo containerlab destroy -t clab-files/clab-arista.yml --cleanup"
+
+  allocation_2:
+    needs: allocation_1
+    if: needs.allocation_1.outputs.cpu_vendor == 'AuthenticAMD'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs: *host
+    steps: *lab
+
+  allocation_3:
+    needs: allocation_2
+    if: needs.allocation_2.outputs.cpu_vendor == 'AuthenticAMD'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs: *host
+    steps: *lab
+
+  allocation_4:
+    needs: allocation_3
+    if: needs.allocation_3.outputs.cpu_vendor == 'AuthenticAMD'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs: *host
+    steps: *lab
+
+  allocation_5:
+    needs: allocation_4
+    if: needs.allocation_4.outputs.cpu_vendor == 'AuthenticAMD'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs: *host
+    steps: *lab
+
+  allocation_6:
+    needs: allocation_5
+    if: needs.allocation_5.outputs.cpu_vendor == 'AuthenticAMD'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs: *host
+    steps: *lab
+
+  allocation_7:
+    needs: allocation_6
+    if: needs.allocation_6.outputs.cpu_vendor == 'AuthenticAMD'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs: *host
+    steps: *lab
+
+  allocation_8:
+    needs: allocation_7
+    if: needs.allocation_7.outputs.cpu_vendor == 'AuthenticAMD'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs: *host
+    steps: *lab
+
+  verify:
+    name: Require passing four-router tests
+    needs: [allocation_1, allocation_2, allocation_3, allocation_4, allocation_5, allocation_6, allocation_7, allocation_8]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the allocation results
+        env:
+          ALLOCATIONS: ${{ toJSON(needs) }}
+        run: |
+          if ! jq -e 'all(.[]; .result == "success" or .result == "skipped")
+                      and any(.[]; .result == "success" and .outputs.suite_passed == "true")' \
+              <<< "$ALLOCATIONS" >/dev/null; then
+            echo "::error::No Intel allocation completed the four-router suite successfully."
+            exit 1
+          fi
