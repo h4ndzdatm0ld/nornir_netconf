@@ -396,9 +396,9 @@ For a local check without routers, run `poetry install` and `poetry run pytest t
 ### Integration Tests
 
 The **CI** workflow runs on pushes, pull requests, and manual dispatches. Each Python
-version (3.9 through 3.12) boots Arista cEOS, Cisco IOS XE, Cisco IOS XR, and Nokia
+version (3.9 through 3.12) normally boots Arista cEOS, Cisco IOS XE, Cisco IOS XR, and Nokia
 SR OS and runs the same integration cases on every device. The job summary reports
-passing cases per device. A missing device, operation, or parameter variant fails CI.
+passing cases per device. A missing required device, operation, or parameter variant fails CI.
 Tag publishing waits for the whole matrix to pass.
 
 The suite covers SSH configuration, capabilities, filtered and unfiltered reads,
@@ -414,8 +414,11 @@ advertising validation receive a validate RPC. Candidate edits also require a co
 The CI workflow requests up to eight standard Ubuntu runners per Python version to obtain
 an Intel host. On the sampled AMD EPYC runners, XRv 6.1.3 stalled before NETCONF
 while the other three devices booted. CI checks the CPU before downloading router
-images. On the first Intel runner it executes the full suite once. An exhausted
-allocation limit or a failed test fails that Python job and blocks tag publishing.
+images. The first Intel runner executes the full suite. If all eight runners are
+AMD, the last one omits IOS XR from deployment, readiness checks and test collection.
+CI reports the omission in a warning and the job summary. All cases must still pass
+on cEOS, IOS XE and SR OS. This fallback can satisfy the matrix for tag publishing.
+A boot or test failure on an Intel runner never triggers the fallback.
 
 The Cisco and Nokia images run virtual machines inside containers. The Linux host
 needs working KVM, including nested virtualization when the host is a VM.
@@ -431,7 +434,7 @@ reads the service and loopback back from the running datastore.
 For a local full-lab run, use a dedicated Linux lab host with Docker, Containerlab,
 and access to the router images. The tests change device configuration. The default
 Compose service starts only cEOS. Deploy both topologies and apply the cEOS startup
-configuration as shown in [the workflow](.github/workflows/ci.yml). Run the following
+configuration as shown in [the workflow](.github/workflows/test-lab.yml). Run the following
 from the repository root once both labs are up.
 
 ```bash

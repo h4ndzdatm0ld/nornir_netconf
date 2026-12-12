@@ -11,8 +11,9 @@ from tests import wait_for_netconf
 
 
 @pytest.fixture
-def lab_networks(nornir):
+def lab_networks(nornir, monkeypatch):
     """Simulate Docker network inspect using the test inventory."""
+    monkeypatch.delenv("NETCONF_SKIP_XR", raising=False)
     containers = {
         name: {"Name": container, "IPv4Address": f"{nornir.inventory.hosts[name].hostname}/24"}
         for name, container in wait_for_netconf.CONTAINERS.items()
@@ -55,3 +56,26 @@ def test_retry_only_booting_router(ssh, sleep, lab_networks, nornir, monkeypatch
     assert any(call.kwargs["device_params"]["name"] == "sros" for call in ssh.call_args_list)
     for session in sessions:
         session.close_session.assert_called_once_with()
+
+
+@patch("ncclient.manager.connect_ssh")
+def test_amd_fallback_checks_only_remaining_routers(ssh, lab_networks, nornir, monkeypatch):
+    monkeypatch.setenv("NETCONF_SKIP_XR", "1")
+    del lab_networks[0]["Containers"]["iosxr_rtr"]
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(lab_networks)))
+    ssh.return_value = MagicMock(server_capabilities=["urn:ietf:params:netconf:base:1.0"])
+    wait_for_netconf.main()
+    expected = {"ceos", "iosxe_rtr", "nokia_rtr"}
+    assert {call.kwargs["host"] for call in ssh.call_args_list} == {
+        nornir.inventory.hosts[name].hostname for name in expected
+    }
+
+
+@patch("ncclient.manager.connect_ssh")
+def test_amd_fallback_still_requires_iosxe(ssh, lab_networks, monkeypatch):
+    monkeypatch.setenv("NETCONF_SKIP_XR", "1")
+    del lab_networks[0]["Containers"]["iosxe_rtr"]
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(lab_networks)))
+    with pytest.raises(SystemExit, match="Refusing to contact iosxe_rtr"):
+        wait_for_netconf.main()
+    ssh.assert_not_called()
