@@ -57,6 +57,7 @@ jobs:
           persist-credentials: false
       - name: Check KVM for the Cisco and Nokia VMs
         run: |
+          lscpu
           free -h
           df -h /var/lib/docker
           sudo python3 - <<'PY'
@@ -120,7 +121,7 @@ jobs:
         run: poetry run python -m pip install "nornir==3.6.*"
 
       - name: Wait for all four NETCONF sessions
-        timeout-minutes: 20
+        timeout-minutes: 15
         shell: bash
         run: |
           wait_for_lab() {
@@ -128,9 +129,13 @@ jobs:
               timeout --kill-after=10s 6m poetry run python -u -m tests.wait_for_netconf
           }
           # Retry boot timeouts only. Keep pytest outside the retry loop.
-          for attempt in 1 2 3; do
+          for attempt in 1 2; do
             if wait_for_lab; then exit 0; else status=$?; fi
-            if [[ "$status" != 124 || "$attempt" == 3 ]]; then exit "$status"; fi
+            if [[ "$status" != 124 ]]; then exit "$status"; fi
+            docker top clab-netconf-testing-xrv-p1 -eo pid,comm,etime,pcpu,rss || true
+            docker logs --tail 30 clab-netconf-testing-xrv-p1 2>&1 |
+              grep -Ei 'qemu|kvm|boot|error|warning' || true
+            if [[ "$attempt" == 2 ]]; then exit "$status"; fi
             echo "::warning::NETCONF startup timed out on attempt $attempt. Rebuilding the VM lab."
             docker ps -a
             docker stats --no-stream

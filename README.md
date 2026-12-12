@@ -412,10 +412,11 @@ Every edit changes a value and verifies it in the running configuration. Devices
 advertising validation receive a validate RPC. Candidate edits also require a commit.
 
 The Cisco and Nokia images run virtual machines inside containers. The Linux host
-needs working KVM, including nested virtualization when the host is a VM. Each
+needs working KVM, including nested virtualization when the host is a VM.
+Containerlab delays IOS XE and SR OS by 45 seconds to give IOS XR a head start. Each
 job checks guest creation, deploys both topologies, verifies the inventory addresses
 against Docker, and waits for NETCONF capabilities before running pytest. If boot
-times out, CI rebuilds the VM lab up to twice. A third timeout, a missing suite, or any
+times out, CI rebuilds the VM lab once. A second timeout, a missing suite, or any
 skipped integration test fails the job. CI never retries failed tests.
 The disposable SR OS guest uses `SROS_EPHEMERAL_LAB=1` to disable automatic saves
 to its TFTP startup file. The test still validates and commits the candidate, then
